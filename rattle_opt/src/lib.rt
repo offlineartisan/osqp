@@ -1,0 +1,55 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge for verified OSQP `csc_Atxpy` baseline (`osqp_base`) and
+//! AVX2 `f64x4` + FMA 4-way striped optimized (`osqp_opt`) kernels.
+
+ghost { from Rattle.dsp_core.specs.Csr use valid_csr };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn osqp_rattle_csc_atxpy_base(
+    m: usize,
+    n: usize,
+    nnz: usize,
+    ap: &[u32],
+    ai: &[u32],
+    ax: &[f64],
+    x: &[f64],
+    y: &mut [f64],
+    alpha: f64,
+    beta: f64,
+)
+    requires {
+        valid_csr ap.now ai.now nnz m n
+        × (nnz ≤ length ax.now)
+        × (m ≤ length x.now)
+        × (n ≤ length y.old)
+    }
+    ensures { length y.new ≡ length y.old }
+{
+    osqp_base::csc_atxpy_base(m, n, nnz, ap, ai, ax, x, y, alpha, beta);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn osqp_rattle_csc_atxpy_opt(
+    m: usize,
+    n: usize,
+    nnz: usize,
+    ap: &[u32],
+    ai: &[u32],
+    ax: &[f64],
+    x: &[f64],
+    y: &mut [f64],
+    alpha: f64,
+    beta: f64,
+)
+    requires {
+        valid_csr ap.now ai.now nnz m n
+        × (nnz ≤ length ax.now)
+        × (m ≤ length x.now)
+        × (n ≤ length y.old)
+    }
+    ensures { length y.new ≡ length y.old }
+{
+    osqp_opt::csc_atxpy_opt(m, n, nnz, ap, ai, ax, x, y, alpha, beta);
+}

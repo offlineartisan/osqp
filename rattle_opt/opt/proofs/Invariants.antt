@@ -1,0 +1,57 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Lanes use clane_f64, zero64
+from Rattle.osqp_opt.crate.given use col_dot_opt-given, csc_atxpy_opt-given
+from Rattle.osqp_opt.specs use dot_lane4_fma64, dot_tail_fma64
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use binary64, canonicalize
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub col_dot_opt {𝓁} : col_dot_opt-given {𝓁, _}
+col_dot_opt = record {
+  loop-k = λ now.
+    (now.start ≤ now.k)
+    × (now.k ≤ now.end)
+    × (canonicalize now.sum
+        ≡ dot_tail_fma64 now.ax.now now.ai.now now.x.now zero64 now.start (now.k - now.start));
+  loop-k-measure = λ now. now.end - now.k;
+  loop-b = λ now.
+    (now.b ≤ now.blocks)
+    × ((l : ℕ) → l < 4 →
+        clane_f64 now.acc l
+        ≡ dot_lane4_fma64 now.ax.now now.ai.now now.x.now now.start l now.b);
+  loop-b-measure = λ now. now.blocks - now.b;
+  loop-t = λ now.
+    (now.tail_start ≤ now.t)
+    × (now.t ≤ now.end)
+    × (canonicalize now.sum
+        ≡ dot_tail_fma64 now.ax.now now.ai.now now.x.now
+            (add binary64
+              (add binary64
+                (dot_lane4_fma64 now.ax.now now.ai.now now.x.now now.start 0 now.blocks)
+                (dot_lane4_fma64 now.ax.now now.ai.now now.x.now now.start 1 now.blocks))
+              (add binary64
+                (dot_lane4_fma64 now.ax.now now.ai.now now.x.now now.start 2 now.blocks)
+                (dot_lane4_fma64 now.ax.now now.ai.now now.x.now now.start 3 now.blocks)))
+            now.tail_start (now.t - now.tail_start));
+  loop-t-measure = λ now. now.end - now.t;
+}
+
+abbrev pub csc_atxpy_opt {𝓁} : csc_atxpy_opt-given {𝓁, _}
+csc_atxpy_opt = record {
+  loop-j0 = λ now. (now.j0 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-j0-measure = λ now. now.n - now.j0;
+  loop-j1 = λ now. (now.j1 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-j1-measure = λ now. now.n - now.j1;
+  loop-j2 = λ now. (now.j2 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-j2-measure = λ now. now.n - now.j2;
+  loop-j3 = λ now. (now.j3 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-j3-measure = λ now. now.n - now.j3;
+  loop-j4 = λ now. (now.j4 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-j4-measure = λ now. now.n - now.j4;
+  loop-j5 = λ now. (now.j5 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-j5-measure = λ now. now.n - now.j5;
+}

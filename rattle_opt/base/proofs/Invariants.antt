@@ -1,0 +1,61 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.osqp_base.crate.given use
+    col_acc_gen_base-given, col_acc_neg_base-given, col_acc_pos_base-given,
+    csc_atxpy_base-given, scale_y_base-given
+from Rattle.osqp_base.specs use col_acc_gen64, col_acc_neg64, col_acc_pos64
+from RattleIeee.Float use canonicalize
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub scale_y_base {𝓁} : scale_y_base-given {𝓁, _}
+scale_y_base = record {
+  loop-i0 = λ now. (now.i0 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-i0-measure = λ now. now.n - now.i0;
+  loop-i1 = λ now. (now.i1 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-i1-measure = λ now. now.n - now.i1;
+  loop-i2 = λ now. (now.i2 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-i2-measure = λ now. now.n - now.i2;
+}
+
+abbrev pub col_acc_pos_base {𝓁} : col_acc_pos_base-given {𝓁, _}
+col_acc_pos_base = record {
+  loop-k = λ now.
+    (now.start ≤ now.k)
+    × (now.k ≤ now.end)
+    × (canonicalize now.acc
+        ≡ col_acc_pos64 now.ax.now now.ai.now now.x.now now.init now.start (now.k - now.start));
+  loop-k-measure = λ now. now.end - now.k;
+}
+
+abbrev pub col_acc_neg_base {𝓁} : col_acc_neg_base-given {𝓁, _}
+col_acc_neg_base = record {
+  loop-k = λ now.
+    (now.start ≤ now.k)
+    × (now.k ≤ now.end)
+    × (canonicalize now.acc
+        ≡ col_acc_neg64 now.ax.now now.ai.now now.x.now now.init now.start (now.k - now.start));
+  loop-k-measure = λ now. now.end - now.k;
+}
+
+abbrev pub col_acc_gen_base {𝓁} : col_acc_gen_base-given {𝓁, _}
+col_acc_gen_base = record {
+  loop-k = λ now.
+    (now.start ≤ now.k)
+    × (now.k ≤ now.end)
+    × (canonicalize now.acc
+        ≡ col_acc_gen64 now.ax.now now.ai.now now.x.now now.alpha now.init now.start (now.k - now.start));
+  loop-k-measure = λ now. now.end - now.k;
+}
+
+abbrev pub csc_atxpy_base {𝓁} : csc_atxpy_base-given {𝓁, _}
+csc_atxpy_base = record {
+  loop-j0 = λ now. (now.j0 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-j0-measure = λ now. now.n - now.j0;
+  loop-j1 = λ now. (now.j1 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-j1-measure = λ now. now.n - now.j1;
+  loop-j2 = λ now. (now.j2 ≤ now.n) × (length now.y.old ≡ length now.args.y.old);
+  loop-j2-measure = λ now. now.n - now.j2;
+}

@@ -1,0 +1,231 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified optimized AVX2 `f64x4` + FMA 4-way striped `csc_Atxpy` kernel (`osqp_opt`).
+//!
+//! Eliminates the inner-loop store to `y[j]` on every nonzero, fuses `beta == 0`
+//! initialization, hoists `alpha` multiplication out of the inner column loop, and
+//! breaks the serial FP recurrence latency chain via 4-way striped `f64x4` FMA
+//! accumulation (`dsp_core::load_f64x4`, `fir_mac_fma_f64x4`, `dot4_fma64`,
+//! `dot_4way_eq_seq_q`).
+
+use core::simd::f64x4;
+use dsp_core::{add64, dot4_fma64, fir_mac_fma64, fir_mac_fma_f64x4, load_f64x4, mul64, neg64, sub64};
+
+ghost { from Rattle.dsp_core.specs.Csr use u32_at, valid_csr };
+ghost { from RattleIeee.Float use canonicalize };
+
+/// Optimized CSC column dot product `sum_{k=start}^{end-1} ax[k] * x[ai[k]]`.
+///
+/// Uses `dsp_core::load_f64x4` + `dsp_core::dot4_fma64` for exact 4-nonzero columns,
+/// `dsp_core::load_f64x4` + `dsp_core::fir_mac_fma_f64x4` 4-way striped SIMD for
+/// columns of length > 4, and scalar `dsp_core::fir_mac_fma64` for short columns/tails.
+#[inline(always)]
+pub fn col_dot_opt(
+    ax: &[f64],
+    ai: &[u32],
+    x: &[f64],
+    start: usize,
+    end: usize,
+    m: usize,
+    nnz: usize,
+) -> f64
+    requires {
+        (start ≤ end)
+        × (end ≤ nnz)
+        × (nnz ≤ length ax.now)
+        × (length ai.now ≡ nnz)
+        × (m ≤ length x.now)
+        × ((p : ℕ) → p < nnz → u32_at ai.now p < m)
+    }
+    ensures {
+        canonicalize result ≡ specs.col_dot_opt_ieee ax.now ai.now x.now start (end - start)
+    }
+{
+    let len = end - start;
+    if len == 4 {
+        let av = load_f64x4(ax, start);
+        let a = av.to_array();
+        let r0 = ai[start] as usize;
+        let r1 = ai[start + 1] as usize;
+        let r2 = ai[start + 2] as usize;
+        let r3 = ai[start + 3] as usize;
+        return dot4_fma64(a[0], a[1], a[2], a[3], x[r0], x[r1], x[r2], x[r3]);
+    }
+    if len < 4 {
+        let mut sum: f64 = 0.0;
+        let mut k: usize = start;
+        while k < end {
+            let row = ai[k] as usize;
+            sum = fir_mac_fma64(sum, ax[k], x[row]);
+            k += 1;
+        }
+        return sum;
+    }
+
+    let blocks = len / 4;
+    let mut b: usize = 0;
+    let mut acc = f64x4::splat(0.0);
+    while b < blocks {
+        let off = start + b * 4;
+        let av = load_f64x4(ax, off);
+        let r0 = ai[off] as usize;
+        let r1 = ai[off + 1] as usize;
+        let r2 = ai[off + 2] as usize;
+        let r3 = ai[off + 3] as usize;
+        let xv = f64x4::from_array([x[r0], x[r1], x[r2], x[r3]]);
+        acc = fir_mac_fma_f64x4(acc, av, xv);
+        b += 1;
+    }
+    let lanes = acc.to_array();
+    let mut sum = add64(add64(lanes[0], lanes[1]), add64(lanes[2], lanes[3]));
+    let tail_start = start + blocks * 4;
+    let mut t: usize = tail_start;
+    while t < end {
+        let row = ai[t] as usize;
+        sum = fir_mac_fma64(sum, ax[t], x[row]);
+        t += 1;
+    }
+    sum
+}
+
+/// Verified optimized `csc_Atxpy`: `y = alpha * A^T * x + beta * y`.
+#[inline(never)]
+pub fn csc_atxpy_opt(
+    m: usize,
+    n: usize,
+    nnz: usize,
+    ap: &[u32],
+    ai: &[u32],
+    ax: &[f64],
+    x: &[f64],
+    y: &mut [f64],
+    alpha: f64,
+    beta: f64,
+)
+    requires {
+        valid_csr ap.now ai.now nnz m n
+        × (nnz ≤ length ax.now)
+        × (m ≤ length x.now)
+        × (n ≤ length y.old)
+    }
+    ensures { length y.new ≡ length y.old }
+{
+    if ap[n] == 0 || alpha == 0.0 {
+        osqp_base::scale_y_base(y, n, beta);
+        return;
+    }
+
+    if beta == 0.0 {
+        if alpha == 1.0 {
+            let mut j0: usize = 0;
+            while j0 < n {
+                let start = ap[j0] as usize;
+                let end = ap[j0 + 1] as usize;
+                y[j0] = col_dot_opt(ax, ai, x, start, end, m, nnz);
+                j0 += 1;
+            }
+        } else if alpha == -1.0 {
+            let mut j1: usize = 0;
+            while j1 < n {
+                let start = ap[j1] as usize;
+                let end = ap[j1 + 1] as usize;
+                y[j1] = neg64(col_dot_opt(ax, ai, x, start, end, m, nnz));
+                j1 += 1;
+            }
+        } else {
+            let mut j2: usize = 0;
+            while j2 < n {
+                let start = ap[j2] as usize;
+                let end = ap[j2 + 1] as usize;
+                y[j2] = mul64(alpha, col_dot_opt(ax, ai, x, start, end, m, nnz));
+                j2 += 1;
+            }
+        }
+        return;
+    }
+
+    osqp_base::scale_y_base(y, n, beta);
+
+    if alpha == 1.0 {
+        let mut j3: usize = 0;
+        while j3 < n {
+            let start = ap[j3] as usize;
+            let end = ap[j3 + 1] as usize;
+            let dot = col_dot_opt(ax, ai, x, start, end, m, nnz);
+            y[j3] = add64(y[j3], dot);
+            j3 += 1;
+        }
+    } else if alpha == -1.0 {
+        let mut j4: usize = 0;
+        while j4 < n {
+            let start = ap[j4] as usize;
+            let end = ap[j4 + 1] as usize;
+            let dot = col_dot_opt(ax, ai, x, start, end, m, nnz);
+            y[j4] = sub64(y[j4], dot);
+            j4 += 1;
+        }
+    } else {
+        let mut j5: usize = 0;
+        while j5 < n {
+            let start = ap[j5] as usize;
+            let end = ap[j5 + 1] as usize;
+            let dot = col_dot_opt(ax, ai, x, start, end, m, nnz);
+            y[j5] = add64(y[j5], mul64(alpha, dot));
+            j5 += 1;
+        }
+    }
+}
+
+#[test]
+fn test_csc_atxpy_opt_parity()
+    panics_only_if { ⊤ }
+{
+    // Columns with lengths 0, 1, 2, 3, 4, 5, 8 (total nnz = 23), m = 6, n = 7.
+    let ap: [u32; 8] = [0, 0, 1, 3, 6, 10, 15, 23];
+    let ai: [u32; 23] = [
+        0,
+        1, 2,
+        0, 3, 5,
+        0, 1, 2, 3,
+        4, 5, 0, 1, 2,
+        0, 1, 2, 3, 4, 5, 0, 1,
+    ];
+    let ax: [f64; 23] = [
+        1.5,
+        -2.0, 0.5,
+        3.0, -1.25, 2.5,
+        1.0, 2.0, 3.0, 4.0,
+        -0.5, 1.5, 2.25, -3.0, 0.75,
+        1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 1.25, 0.25,
+    ];
+    let x: [f64; 6] = [1.0, -2.0, 0.5, 4.0, -1.5, 2.25];
+
+    let mut y_base: [f64; 7] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let mut y_opt: [f64; 7] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+
+    osqp_base::csc_atxpy_base(6, 7, 23, &ap, &ai, &ax, &x, &mut y_base, 1.0, 0.0);
+    csc_atxpy_opt(6, 7, 23, &ap, &ai, &ax, &x, &mut y_opt, 1.0, 0.0);
+    assert!(sub64(y_base[0], y_opt[0]).abs() < 1.0e-12);
+    assert!(sub64(y_base[1], y_opt[1]).abs() < 1.0e-12);
+    assert!(sub64(y_base[2], y_opt[2]).abs() < 1.0e-12);
+    assert!(sub64(y_base[3], y_opt[3]).abs() < 1.0e-12);
+    assert!(sub64(y_base[4], y_opt[4]).abs() < 1.0e-12);
+    assert!(sub64(y_base[5], y_opt[5]).abs() < 1.0e-12);
+    assert!(sub64(y_base[6], y_opt[6]).abs() < 1.0e-12);
+
+    osqp_base::csc_atxpy_base(6, 7, 23, &ap, &ai, &ax, &x, &mut y_base, -1.0, 1.0);
+    csc_atxpy_opt(6, 7, 23, &ap, &ai, &ax, &x, &mut y_opt, -1.0, 1.0);
+    assert!(sub64(y_base[4], y_opt[4]).abs() < 1.0e-12);
+    assert!(sub64(y_base[5], y_opt[5]).abs() < 1.0e-12);
+    assert!(sub64(y_base[6], y_opt[6]).abs() < 1.0e-12);
+
+    let mut yb2: [f64; 7] = [2.0; 7];
+    let mut yo2: [f64; 7] = [2.0; 7];
+    osqp_base::csc_atxpy_base(6, 7, 23, &ap, &ai, &ax, &x, &mut yb2, 2.5, 0.5);
+    csc_atxpy_opt(6, 7, 23, &ap, &ai, &ax, &x, &mut yo2, 2.5, 0.5);
+    assert!(sub64(yb2[0], yo2[0]).abs() < 1.0e-11);
+    assert!(sub64(yb2[4], yo2[4]).abs() < 1.0e-11);
+    assert!(sub64(yb2[5], yo2[5]).abs() < 1.0e-11);
+    assert!(sub64(yb2[6], yo2[6]).abs() < 1.0e-11);
+}

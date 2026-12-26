@@ -1,0 +1,56 @@
+-- Specifications for OSQP scalar baseline `csc_Atxpy` (`osqp_base`).
+-- Reuses `dsp_core` CSR validity (`valid_csr`, `u32_at`), `fir_mac64`, `dot_seq_q`, and `Lanes`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.dsp_core.specs.Csr use u32_at, valid_csr
+from Rattle.dsp_core.specs.Dot use dot_seq_q, fir_mac64
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use Float, binary64, canonicalize, neg
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.List use List
+
+-- Sequential IEEE-754 binary64 accumulation matching upstream `csc_Atxpy` for `alpha == +1`:
+-- `acc <- acc + Ax[start + k] * x[Ai[start + k]]` for `k = 0 .. len-1`.
+abbrev pub col_acc_pos64 :
+    List Float → List ℕ → List Float → Float → ℕ → ℕ → Float
+col_acc_pos64 _ _ _ acc _ zero = canonicalize acc
+col_acc_pos64 ax ai x acc start (suc k) =
+    fir_mac64
+      (col_acc_pos64 ax ai x acc start k)
+      (lane_f64 ax (start + k))
+      (lane_f64 x (u32_at ai (start + k)))
+
+-- Sequential IEEE-754 binary64 accumulation matching upstream `csc_Atxpy` for `alpha == -1`:
+-- `acc <- acc - Ax[start + k] * x[Ai[start + k]]` for `k = 0 .. len-1`.
+abbrev pub col_acc_neg64 :
+    List Float → List ℕ → List Float → Float → ℕ → ℕ → Float
+col_acc_neg64 _ _ _ acc _ zero = canonicalize acc
+col_acc_neg64 ax ai x acc start (suc k) =
+    sub binary64
+      (col_acc_neg64 ax ai x acc start k)
+      (mul binary64 (lane_f64 ax (start + k)) (lane_f64 x (u32_at ai (start + k))))
+
+-- Sequential IEEE-754 binary64 accumulation matching upstream `csc_Atxpy` for general `alpha`:
+-- `acc <- acc + (alpha * Ax[start + k]) * x[Ai[start + k]]` for `k = 0 .. len-1`.
+abbrev pub col_acc_gen64 :
+    List Float → List ℕ → List Float → Float → Float → ℕ → ℕ → Float
+col_acc_gen64 _ _ _ _ acc _ zero = canonicalize acc
+col_acc_gen64 ax ai x alpha acc start (suc k) =
+    add binary64
+      (col_acc_gen64 ax ai x alpha acc start k)
+      (mul binary64
+        (mul binary64 alpha (lane_f64 ax (start + k)))
+        (lane_f64 x (u32_at ai (start + k))))
+
+-- Exact rational scaled dot product `sum_{k=0}^{len-1} (alpha * ax(k)) * x(k)`.
+abbrev pub scaled_dot_seq_q : ℚ → (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+scaled_dot_seq_q _ _ _ zero = 𝟘
+scaled_dot_seq_q alpha ax x (suc k) =
+    scaled_dot_seq_q alpha ax x k +ℚ (alpha *ℚ ax k) *ℚ x k
+
+-- Exact rational CSC column dot product expressed via `dsp_core.specs.Dot.dot_seq_q`.
+abbrev pub csc_col_dot_q :
+    (ℕ → ℚ) → List ℕ → (ℕ → ℚ) → ℕ → ℕ → ℚ
+csc_col_dot_q ax_q ai x_q start len =
+    dot_seq_q (λ k. ax_q (start + k)) (λ k. x_q (u32_at ai (start + k))) len

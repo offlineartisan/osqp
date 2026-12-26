@@ -1,0 +1,63 @@
+-- Specifications for OSQP optimized 4-way striped AVX2+FMA `csc_Atxpy` (`osqp_opt`).
+-- Reuses `dsp_core` (`valid_csr`, `u32_at`, `dot4_fma64`, `fir_mac_fma64`, `dot_lane4_q`, `dot_seq_q`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from Rattle.dsp_core.specs.Csr use u32_at, valid_csr
+from Rattle.dsp_core.specs.Dot use dot4_fma64, dot_lane4_q, dot_seq_q, fir_mac_fma64
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64, canonicalize
+from native.Bool use eqb, ltb
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.Bool use cond
+from std.List use List
+
+-- Per-lane binary64 FMA accumulation over `b` 4-element blocks starting at `start`.
+abbrev pub dot_lane4_fma64 :
+    List Float → List ℕ → List Float → ℕ → ℕ → ℕ → Float
+dot_lane4_fma64 _ _ _ _ _ zero = zero64
+dot_lane4_fma64 ax ai x start lane (suc b) =
+    fir_mac_fma64
+      (dot_lane4_fma64 ax ai x start lane b)
+      (lane_f64 ax (start + b * 4 + lane))
+      (lane_f64 x (u32_at ai (start + b * 4 + lane)))
+
+-- Sequential binary64 FMA tail accumulation over `rem` elements starting at `off`.
+abbrev pub dot_tail_fma64 :
+    List Float → List ℕ → List Float → Float → ℕ → ℕ → Float
+dot_tail_fma64 _ _ _ acc _ zero = canonicalize acc
+dot_tail_fma64 ax ai x acc off (suc r) =
+    fir_mac_fma64
+      (dot_tail_fma64 ax ai x acc off r)
+      (lane_f64 ax (off + r))
+      (lane_f64 x (u32_at ai (off + r)))
+
+-- Exact IEEE-754 specification of `col_dot_opt` on column slice `[start, start + len)`:
+--   len == 4 -> `dsp_core.dot4_fma64`
+--   len <  4 -> `dot_tail_fma64` from `zero64`
+--   len >  4 -> 4-way striped `f64x4` FMA reduction `(l0 + l1) + (l2 + l3)` + `dot_tail_fma64`
+abbrev pub col_dot_opt_ieee :
+    List Float → List ℕ → List Float → ℕ → ℕ → Float
+col_dot_opt_ieee ax ai x start len =
+    cond (eqb len 4)
+      (dot4_fma64
+        (lane_f64 ax start) (lane_f64 ax (start + 1))
+        (lane_f64 ax (start + 2)) (lane_f64 ax (start + 3))
+        (lane_f64 x (u32_at ai start)) (lane_f64 x (u32_at ai (start + 1)))
+        (lane_f64 x (u32_at ai (start + 2))) (lane_f64 x (u32_at ai (start + 3))))
+      (cond (ltb len 4)
+        (dot_tail_fma64 ax ai x zero64 start len)
+        (let b = len / 4 in
+         let r = len % 4 in
+         let s01 = add binary64 (dot_lane4_fma64 ax ai x start 0 b) (dot_lane4_fma64 ax ai x start 1 b) in
+         let s23 = add binary64 (dot_lane4_fma64 ax ai x start 2 b) (dot_lane4_fma64 ax ai x start 3 b) in
+         dot_tail_fma64 ax ai x (add binary64 s01 s23) (start + b * 4) r))
+
+-- Exact rational tail accumulation starting at offset `off` for `rem` elements.
+abbrev pub dot_tail_q : (ℕ → ℚ) → (ℕ → ℚ) → ℚ → ℕ → ℕ → ℚ
+dot_tail_q _ _ acc _ zero = acc
+dot_tail_q a b acc off (suc r) = dot_tail_q a b acc off r +ℚ a (off + r) *ℚ b (off + r)
+
+-- Exact rational 4-element dot matching `dot4_fma64`.
+abbrev pub dot4_q : (ℕ → ℚ) → (ℕ → ℚ) → ℚ
+dot4_q a b = ((a 0 *ℚ b 0 +ℚ a 1 *ℚ b 1) +ℚ a 2 *ℚ b 2) +ℚ a 3 *ℚ b 3

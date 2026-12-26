@@ -1,0 +1,45 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Dot use dot_seq_q
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.osqp_base.crate.needs use
+    col_acc_gen_base-loop-k-preserved-goal,
+    col_acc_neg_base-loop-k-preserved-goal,
+    col_acc_pos_base-loop-k-preserved-goal
+from Rattle.osqp_base.specs use scaled_dot_seq_q
+from RattleFloats.Solve.Rat use alike, atom, ring
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- Algebraic theorem: lifting `alpha` out of a sequential dot product is exact over ℚ.
+pub osqp_alpha_scale_q :
+    (alpha : ℚ) (ax x : ℕ → ℚ) (len : ℕ)
+    → scaled_dot_seq_q alpha ax x len ≡ alpha *ℚ dot_seq_q ax x len
+osqp_alpha_scale_q alpha ax x zero = ring (reify atom) unfold alike in tt
+osqp_alpha_scale_q alpha ax x (suc k) =
+    let ih = osqp_alpha_scale_q alpha ax x k in
+    ap (λ s. s +ℚ (alpha *ℚ ax k) *ℚ x k) ih
+    ∙ ring (reify atom) unfold alike in tt
+
+pub ruleset default_tactic = (with_elements, auto, canon)
+
+pub col_acc_pos_base-loop-k-preserved {𝓁} : col_acc_pos_base-loop-k-preserved-goal {𝓁}
+col_acc_pos_base-loop-k-preserved known =
+    let step : known.k.result - known.args.start ≡ suc (known.loop-k.k - known.args.start) = omega in
+    let idx : known.args.start + (known.loop-k.k - known.args.start) ≡ known.loop-k.k = omega in
+    (omega, omega, rw step (grind (idx, with_elements, canon)))
+
+pub col_acc_neg_base-loop-k-preserved {𝓁} : col_acc_neg_base-loop-k-preserved-goal {𝓁}
+col_acc_neg_base-loop-k-preserved known =
+    let step : known.k.result - known.args.start ≡ suc (known.loop-k.k - known.args.start) = omega in
+    let idx : known.args.start + (known.loop-k.k - known.args.start) ≡ known.loop-k.k = omega in
+    (omega, omega, rw step (grind (idx, with_elements, canon)))
+
+pub col_acc_gen_base-loop-k-preserved {𝓁} : col_acc_gen_base-loop-k-preserved-goal {𝓁}
+col_acc_gen_base-loop-k-preserved known =
+    let step : known.k.result - known.args.start ≡ suc (known.loop-k.k - known.args.start) = omega in
+    let idx : known.args.start + (known.loop-k.k - known.args.start) ≡ known.loop-k.k = omega in
+    (omega, omega, rw step (grind (idx, with_elements, canon)))

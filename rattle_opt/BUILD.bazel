@@ -1,0 +1,30 @@
+load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_join", "rattle_library")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+rattle_library(
+    name = "osqp_bridge",
+    deps = [
+        "//base:osqp_base",
+        "//opt:osqp_opt",
+        "@rattle//library/std",
+        "@rattle_dsp_proofs//dsp_core",
+    ],
+)
+
+rattle_exports(name = "exports", crate = ":osqp_bridge")
+
+cc_binary(
+    name = "image",
+    linkshared = True,
+    linkopts = ["-fuse-ld=bfd"],
+    tags = ["manual"],
+    deps = [":exports"],
+)
+
+rattle_join(
+    name = "libosqp_rattle.so",
+    crate = ":osqp_bridge",
+    image = ":image",
+    o3 = True,
+    whole_program = True,
+)

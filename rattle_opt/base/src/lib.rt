@@ -1,0 +1,237 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified scalar baseline model of OSQP's `csc_Atxpy` (`algebra/_common/csc_math.c`).
+//!
+//! Computes `y = alpha * A^T * x + beta * y` for an `m x n` CSC matrix `A`
+//! (equivalently an `n x m` CSR matrix `A^T`), reusing `@rattle_dsp_proofs//dsp_core`
+//! structural validity (`valid_csr`, `u32_at`) and IEEE-754 arithmetic (`fir_mac64`).
+
+use dsp_core::{add64, fir_mac64, mul64, neg64, sub64};
+
+ghost { from Rattle.dsp_core.specs.Csr use u32_at, valid_csr };
+ghost { from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64 };
+ghost { from RattleIeee.Float use canonicalize };
+
+/// Scale vector `y[0..n]` by `beta`, matching upstream `csc_Atxpy`'s pre-scaling step.
+#[inline(always)]
+pub fn scale_y_base(y: &mut [f64], n: usize, beta: f64)
+    requires { n ≤ length y.old }
+    ensures { length y.new ≡ length y.old }
+{
+    if beta == 0.0 {
+        let mut i0: usize = 0;
+        while i0 < n {
+            y[i0] = 0.0;
+            i0 += 1;
+        }
+    } else if beta == 1.0 {
+        // do nothing
+    } else if beta == -1.0 {
+        let mut i1: usize = 0;
+        while i1 < n {
+            y[i1] = neg64(y[i1]);
+            i1 += 1;
+        }
+    } else {
+        let mut i2: usize = 0;
+        while i2 < n {
+            y[i2] = mul64(y[i2], beta);
+            i2 += 1;
+        }
+    }
+}
+
+/// Scalar column accumulation for `alpha == +1`: `init + sum_{k=start}^{end-1} ax[k] * x[ai[k]]`.
+#[inline(always)]
+pub fn col_acc_pos_base(
+    ax: &[f64],
+    ai: &[u32],
+    x: &[f64],
+    init: f64,
+    start: usize,
+    end: usize,
+    m: usize,
+    nnz: usize,
+) -> f64
+    requires {
+        (start ≤ end)
+        × (end ≤ nnz)
+        × (nnz ≤ length ax.now)
+        × (length ai.now ≡ nnz)
+        × (m ≤ length x.now)
+        × ((p : ℕ) → p < nnz → u32_at ai.now p < m)
+    }
+    ensures {
+        canonicalize result ≡ specs.col_acc_pos64 ax.now ai.now x.now init start (end - start)
+    }
+{
+    let mut acc: f64 = init;
+    let mut k: usize = start;
+    while k < end {
+        let row = ai[k] as usize;
+        acc = fir_mac64(acc, ax[k], x[row]);
+        k += 1;
+    }
+    acc
+}
+
+/// Scalar column accumulation for `alpha == -1`: `init - sum_{k=start}^{end-1} ax[k] * x[ai[k]]`.
+#[inline(always)]
+pub fn col_acc_neg_base(
+    ax: &[f64],
+    ai: &[u32],
+    x: &[f64],
+    init: f64,
+    start: usize,
+    end: usize,
+    m: usize,
+    nnz: usize,
+) -> f64
+    requires {
+        (start ≤ end)
+        × (end ≤ nnz)
+        × (nnz ≤ length ax.now)
+        × (length ai.now ≡ nnz)
+        × (m ≤ length x.now)
+        × ((p : ℕ) → p < nnz → u32_at ai.now p < m)
+    }
+    ensures {
+        canonicalize result ≡ specs.col_acc_neg64 ax.now ai.now x.now init start (end - start)
+    }
+{
+    let mut acc: f64 = init;
+    let mut k: usize = start;
+    while k < end {
+        let row = ai[k] as usize;
+        acc = sub64(acc, mul64(ax[k], x[row]));
+        k += 1;
+    }
+    acc
+}
+
+/// Scalar column accumulation for general `alpha`: `init + sum (alpha * ax[k]) * x[ai[k]]`.
+#[inline(always)]
+pub fn col_acc_gen_base(
+    ax: &[f64],
+    ai: &[u32],
+    x: &[f64],
+    alpha: f64,
+    init: f64,
+    start: usize,
+    end: usize,
+    m: usize,
+    nnz: usize,
+) -> f64
+    requires {
+        (start ≤ end)
+        × (end ≤ nnz)
+        × (nnz ≤ length ax.now)
+        × (length ai.now ≡ nnz)
+        × (m ≤ length x.now)
+        × ((p : ℕ) → p < nnz → u32_at ai.now p < m)
+    }
+    ensures {
+        canonicalize result ≡ specs.col_acc_gen64 ax.now ai.now x.now alpha init start (end - start)
+    }
+{
+    let mut acc: f64 = init;
+    let mut k: usize = start;
+    while k < end {
+        let row = ai[k] as usize;
+        acc = add64(acc, mul64(mul64(alpha, ax[k]), x[row]));
+        k += 1;
+    }
+    acc
+}
+
+/// Verified scalar baseline `csc_Atxpy`: `y = alpha * A^T * x + beta * y`.
+///
+/// Mirrors `algebra/_common/csc_math.c:csc_Atxpy` operation-for-operation (`0 ULP`
+/// under `-ffp-contract=off`), guarded by `dsp_core::valid_csr ap ai nnz m n`.
+#[inline(never)]
+pub fn csc_atxpy_base(
+    m: usize,
+    n: usize,
+    nnz: usize,
+    ap: &[u32],
+    ai: &[u32],
+    ax: &[f64],
+    x: &[f64],
+    y: &mut [f64],
+    alpha: f64,
+    beta: f64,
+)
+    requires {
+        valid_csr ap.now ai.now nnz m n
+        × (nnz ≤ length ax.now)
+        × (m ≤ length x.now)
+        × (n ≤ length y.old)
+    }
+    ensures { length y.new ≡ length y.old }
+{
+    scale_y_base(y, n, beta);
+
+    if ap[n] == 0 || alpha == 0.0 {
+        return;
+    }
+
+    if alpha == -1.0 {
+        let mut j0: usize = 0;
+        while j0 < n {
+            let start = ap[j0] as usize;
+            let end = ap[j0 + 1] as usize;
+            y[j0] = col_acc_neg_base(ax, ai, x, y[j0], start, end, m, nnz);
+            j0 += 1;
+        }
+    } else if alpha == 1.0 {
+        let mut j1: usize = 0;
+        while j1 < n {
+            let start = ap[j1] as usize;
+            let end = ap[j1 + 1] as usize;
+            y[j1] = col_acc_pos_base(ax, ai, x, y[j1], start, end, m, nnz);
+            j1 += 1;
+        }
+    } else {
+        let mut j2: usize = 0;
+        while j2 < n {
+            let start = ap[j2] as usize;
+            let end = ap[j2 + 1] as usize;
+            y[j2] = col_acc_gen_base(ax, ai, x, alpha, y[j2], start, end, m, nnz);
+            j2 += 1;
+        }
+    }
+}
+
+#[test]
+fn test_csc_atxpy_base_smoke()
+    panics_only_if { ⊤ }
+{
+    // 3x2 matrix A = [[1, 3], [2, 0], [0, 4]] -> A^T = [[1, 2, 0], [3, 0, 4]]
+    let ap: [u32; 3] = [0, 2, 4];
+    let ai: [u32; 4] = [0, 1, 0, 2];
+    let ax: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
+    let x: [f64; 3] = [10.0, 20.0, 30.0];
+    let mut y: [f64; 2] = [5.0, -7.0];
+
+    // alpha = 1, beta = 0 -> [1*10 + 2*20, 3*10 + 4*30] = [50, 150]
+    csc_atxpy_base(3, 2, 4, &ap, &ai, &ax, &x, &mut y, 1.0, 0.0);
+    assert_eq!(y[0], 50.0);
+    assert_eq!(y[1], 150.0);
+
+    // alpha = -1, beta = 1 -> [50 - 50, 150 - 150] = [0, 0]
+    csc_atxpy_base(3, 2, 4, &ap, &ai, &ax, &x, &mut y, -1.0, 1.0);
+    assert_eq!(y[0], 0.0);
+    assert_eq!(y[1], 0.0);
+
+    // alpha = 2.0, beta = 0.5 starting from [4.0, 6.0] -> [2 + 100, 3 + 300] = [102, 303]
+    y = [4.0, 6.0];
+    csc_atxpy_base(3, 2, 4, &ap, &ai, &ax, &x, &mut y, 2.0, 0.5);
+    assert_eq!(y[0], 102.0);
+    assert_eq!(y[1], 303.0);
+
+    // alpha = 0, beta = -1 -> [-102, -303]
+    csc_atxpy_base(3, 2, 4, &ap, &ai, &ax, &x, &mut y, 0.0, -1.0);
+    assert_eq!(y[0], -102.0);
+    assert_eq!(y[1], -303.0);
+}

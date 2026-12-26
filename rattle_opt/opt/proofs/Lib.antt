@@ -1,0 +1,72 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.dsp_core.specs.Dot use dot_lane4_q, dot_seq_q
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.DotAlgebra use dot_4way_eq_seq_q
+from Rattle.osqp_opt.crate.needs use
+    col_dot_opt-loop-k-preserved-goal,
+    col_dot_opt-loop-t-init-goal,
+    col_dot_opt-loop-t-preserved-goal
+from Rattle.osqp_opt.specs use dot4_q, dot_tail_q
+from RattleFloats.Solve.Rat use alike, atom, ring
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Rational equivalence of sequential tail extension onto `dot_seq_q`.
+pub osqp_dot_tail_eq_seq_q :
+    (a b : ℕ → ℚ) (base rem : ℕ)
+    → dot_tail_q a b (dot_seq_q a b base) base rem ≡ dot_seq_q a b (base + rem)
+osqp_dot_tail_eq_seq_q a b base zero =
+    let h : base + 0 ≡ base = omega in
+    sym (ap (dot_seq_q a b) h)
+osqp_dot_tail_eq_seq_q a b base (suc r) =
+    let ih = osqp_dot_tail_eq_seq_q a b base r in
+    let h : base + suc r ≡ suc (base + r) = omega in
+    ap (λ acc. acc +ℚ a (base + r) *ℚ b (base + r)) ih
+    ∙ sym (ap (dot_seq_q a b) h)
+
+-- Rational equivalence of 4-way striped SIMD accumulator + tail to `dsp_core::dot_seq_q`,
+-- directly reusing `Rattle.dsp_core.specs.Lemmas.DotAlgebra.dot_4way_eq_seq_q`.
+pub osqp_col_4way_with_tail_q :
+    (a b : ℕ → ℚ) (blocks rem : ℕ)
+    → dot_tail_q a b
+        ((dot_lane4_q a b 0 blocks +ℚ dot_lane4_q a b 1 blocks)
+          +ℚ (dot_lane4_q a b 2 blocks +ℚ dot_lane4_q a b 3 blocks))
+        (blocks * 4) rem
+      ≡ dot_seq_q a b (blocks * 4 + rem)
+osqp_col_4way_with_tail_q a b blocks rem =
+    ap (λ acc. dot_tail_q a b acc (blocks * 4) rem) (dot_4way_eq_seq_q a b blocks)
+    ∙ osqp_dot_tail_eq_seq_q a b (blocks * 4) rem
+
+-- Rational equivalence of the 4-element `dot4_fma64` fast path to `dot_seq_q a b 4`.
+pub osqp_col_dot4_eq_seq_q :
+    (a b : ℕ → ℚ) → dot4_q a b ≡ dot_seq_q a b 4
+osqp_col_dot4_eq_seq_q a b = ring (reify atom) unfold alike in tt
+
+pub ruleset default_tactic = (with_elements, auto, lanes, canon)
+
+pub col_dot_opt-loop-k-preserved {𝓁} : col_dot_opt-loop-k-preserved-goal {𝓁}
+col_dot_opt-loop-k-preserved known =
+    let step : known.k.result - known.args.start ≡ suc (known.loop-k.k - known.args.start) = omega in
+    let idx : known.args.start + (known.loop-k.k - known.args.start) ≡ known.loop-k.k = omega in
+    (omega, omega, rw step (grind (idx, with_elements, canon)))
+
+pub col_dot_opt-loop-t-init {𝓁} : col_dot_opt-loop-t-init-goal {𝓁}
+col_dot_opt-loop-t-init known =
+    let beq : known.loop-b.b ≡ known.blocks.result = omega in
+    let h0 = known.loop-b.invariant.1 0 omega in
+    let h1 = known.loop-b.invariant.1 1 omega in
+    let h2 = known.loop-b.invariant.1 2 omega in
+    let h3 = known.loop-b.invariant.1 3 omega in
+    let z : known.tail_start.result - known.tail_start.result ≡ 0 = omega in
+    (omega, omega, rw z (grind (beq, h0, h1, h2, h3, with_elements, lanes, canon)))
+
+pub col_dot_opt-loop-t-preserved {𝓁} : col_dot_opt-loop-t-preserved-goal {𝓁}
+col_dot_opt-loop-t-preserved known =
+    let step : known.t.result - known.tail_start.result ≡ suc (known.loop-t.t - known.tail_start.result) = omega in
+    let idx : known.tail_start.result + (known.loop-t.t - known.tail_start.result) ≡ known.loop-t.t = omega in
+    (omega, omega, rw step (grind (idx, with_elements, canon)))
