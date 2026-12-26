@@ -2,7 +2,7 @@
 # End-to-end verification gate for OSQP `csc_Atxpy` (`rattle-opt` + `perf/csc-atxpy-accumulator`).
 set -euo pipefail
 
-RATTLE_DSP="${RATTLE_DSP:-/home/offlineartisan/rattle}"
+RATTLE_DSP="${RATTLE_DSP:-${RATTLE_DSP:-$HOME/rattle}}"
 RATTLE_OPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 REPO_DIR="$(cd "$RATTLE_OPT_DIR/.." && pwd)"
 BUILD_ROOT="$RATTLE_OPT_DIR/build/check"
@@ -14,9 +14,9 @@ mkdir -p "$BUILD_ROOT" "$RATTLE_OPT_DIR/build" "$DISK_CACHE"
 echo "=== [1/8] Portable Rattle proofs + 0-axiom + dup_scan + libosqp_rattle.so ==="
 (
     cd "$RATTLE_OPT_DIR"
-    bazel test --disk_cache="$DISK_CACHE" \
+    bazel test --override_module=rattle="${RATTLE_DSP:-$HOME/rattle}/rattle" --override_module=rattle_dsp_proofs="${RATTLE_DSP:-$HOME/rattle}/proofs" --disk_cache="$DISK_CACHE" \
         @rattle_dsp_proofs//dsp_core:dsp_core_test //base/... //opt/... --nocache_test_results
-    bazel build --disk_cache="$DISK_CACHE" //:osqp_bridge //:libosqp_rattle.so
+    bazel build --override_module=rattle="${RATTLE_DSP:-$HOME/rattle}/rattle" --override_module=rattle_dsp_proofs="${RATTLE_DSP:-$HOME/rattle}/proofs" --disk_cache="$DISK_CACHE" //:osqp_bridge //:libosqp_rattle.so
 )
 cp -f "$RATTLE_OPT_DIR/bazel-bin/libosqp_rattle.so" "$RATTLE_OPT_DIR/build/libosqp_rattle.so"
 
